@@ -1,100 +1,87 @@
-type baek_properties = {
-  number: number;
-  title: string;
-  official_level: string;
-  sub_level: string;
-  tags: string[];
-};
+export const expected_properties = {
+    '문제 번호': { type: 'number', label: '숫자' },
+    '공식 난이도': { type: 'select', label: '선택' },
+    '주관 난이도': { type: 'select', label: '선택' },
+    '태그': { type: 'multi_select', label: '다중 선택' },
+} as const;
 
-
-/**
- * 
- * @param number 문제 번호
- * @param title 문제 제목
- * @param official_level 공식적인 티어
- * @param sub_level 주관적인 티어
- * @param tags 유형
- * @returns 
- */
-function set_baek_properties({
-    number,
-    title,
-    official_level,
-    sub_level,
-    tags
-}: baek_properties){
-    const tem = {
-                    "문제 번호": {
-                        "number": number
-                    },
-                    "문제 제목": {
-                        title: [
-                            {
-                                text: {
-                                    content: title,
-                                },
-                            },
-                        ],
-                    },
-                    "공식 난이도": {
-                        "select": {
-                            "name": official_level
-                        }
-                    },
-                    "주관 난이도": {
-                        "select": {
-                            "name": sub_level
-                        }
-                    },
-                    "태그": {
-                        "multi_select": tags.map((tag) => ({name: tag}))
-                    },
-                };
-    return tem;
+export interface Solution_backup {
+    file_name: string;
+    language: string;
+    answer: string;
 }
 
-/**
- * 
- * @param text_type "paragraph", "bookmark" , "heading_2", "code" , ....
- * @param text_content 내용
- * @param link? link 
- * @param languages? 언어
- * @returns 
- */
-function make_rich_text(text_type: string, text_content: string , options?: {link?: string, languages?: string}){
-    
-    const link = options?.link;
-    const languages = options?.languages;
-    
-    const obj: any = {
-            type: "text",
-            text: {
-                content: text_content
-                }
-        };
+export interface Backup_details {
+    problem_number: number;
+    title: string;
+    tier: string | null;
+    difficulty: string;
+    tags: string[];
+}
 
-        if(link){
-            obj.text.link = {url : link};
-        }
+interface Rich_text {
+    type: 'text';
+    text: { content: string };
+}
 
-        if(languages){
-            return {
-                type: text_type,
-                [text_type]: {
-                rich_text: [obj],
-                language: languages
-                },
-            };
-        }
+export function get_title_property(properties: Record<string, { type: string }>): string {
+    const title = Object.keys(properties).find(name => properties[name].type === 'title');
+    const problems = Object.entries(expected_properties)
+        .filter(([name, expected]) => properties[name]?.type !== expected.type)
+        .map(([name, expected]) => properties[name]
+            ? '「' + name + '」 속성을 ' + expected.label + ' 유형으로 바꿔 주세요.'
+            : '「' + name + '」 속성을 ' + expected.label + ' 유형으로 추가해 주세요.');
 
-        return {
-            type: text_type,
-            [text_type]: {
-                rich_text: [obj],
-            },
-        };
+    if (!title) {
+        problems.unshift('제목 유형의 속성을 확인해 주세요.');
     }
+    if (!title || problems.length) {
+        throw new Error(problems.join(' '));
+    }
+    return title;
+}
 
+export function rich_text(text: string): Rich_text[] {
+    const parts: Rich_text[] = [];
+    let part = '';
+    for (const character of text) {
+        if (part.length + character.length > 2000) {
+            parts.push({ type: 'text', text: { content: part } });
+            part = '';
+        }
+        part += character;
+    }
+    if (part) {
+        parts.push({ type: 'text', text: { content: part } });
+    }
+    return parts;
+}
 
+export function make_page_properties(details: Backup_details, title_property: string) {
+    return {
+        [title_property]: { title: rich_text(details.title) },
+        '문제 번호': { number: details.problem_number },
+        '공식 난이도': { select: details.tier === null ? null : { name: details.tier } },
+        '주관 난이도': { select: { name: details.difficulty } },
+        '태그': { multi_select: details.tags.map(name => ({ name })) },
+    };
+}
 
-module.exports = {set_baek_properties, make_rich_text};
+export function solution_label(file_name: string): string {
+    return '풀이 · ' + file_name;
+}
+
+export function make_solution_block(solution: Solution_backup) {
+    const parts = rich_text(solution.answer);
+    const children = [];
+    for (let start = 0; start < Math.max(1, parts.length); start += 100) {
+        children.push({
+            type: 'code',
+            code: { rich_text: parts.slice(start, start + 100), language: solution.language },
+        });
+    }
+    return {
+        type: 'toggle',
+        toggle: { rich_text: rich_text(solution_label(solution.file_name)), children },
+    };
+}

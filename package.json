@@ -3,7 +3,6 @@
   "publisher": "Amia-bmwn",
   "displayName": "Baekjoon Problem Manager",
   "description": "백준 문제 자동 정리하고 Notion에 백업하는 익스텐션입니다.",
-  "deprecated": true,
   "repository": {
     "type": "git",
     "url": "https://github.com/Amia-AKF/baekjoon-manage"
@@ -22,9 +21,6 @@
   "categories": [
     "Other"
   ],
-  "activationEvents": [
-    "onStartupFinished"
-  ],
   "main": "./out/extension.js",
   "contributes": {
     "configuration": {
@@ -38,18 +34,23 @@
         },
         "baekjoon-manage.database_id": {
           "type": "string",
-          "description": "노션 페이지 id",
+          "description": "풀이를 저장할 Notion 데이터베이스 또는 데이터 소스 ID",
           "order": 1
         },
         "baekjoon-manage.manageTags": {
           "type": "string",
-          "default": "기타(직접 입력)",
-          "description": "콤마(,)로 구분된 태그 목록 예: dfs, bfs, 재귀 //기타(직접 입력)은 필수입니다.",
+          "default": "",
+          "description": "쉼표로 구분한 알고리즘 태그 목록",
           "order": 2
         }
       }
     },
     "commands": [
+      {
+        "command": "extension.configureSolvedAc",
+        "title": "solved.ac 인증 정보 설정",
+        "category": "Baekjoon Manager"
+      },
       {
         "command": "extension.createBaekjoonTemplate.cpp",
         "title": "Create C++ Folder",
@@ -72,7 +73,12 @@
       },
       {
         "command": "extension.createNotionFromEditor",
-        "title": "Create Notion File From Editor",
+        "title": "Notion에 현재 풀이 백업",
+        "category": "Baekjoon Manager"
+      },
+      {
+        "command": "extension.connectNotion",
+        "title": "Notion 연결 및 속성 확인",
         "category": "Baekjoon Manager"
       },
       {
@@ -98,7 +104,8 @@
       },
       {
         "command": "extension.createNotionFromEditor",
-        "key": "ctrl+alt+n"
+        "key": "ctrl+alt+n",
+        "when": "config.baekjoon-manage.enableNotionFeature"
       }
     ],
     "menus": {
@@ -126,18 +133,14 @@
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
-    "pretest": "npm run compile && npm run lint",
     "lint": "eslint src",
-    "test": "vscode-test"
+    "test": "npm run compile && node --test out/tests/notion_backup.test.js"
   },
   "devDependencies": {
-    "@types/mocha": "^10.0.10",
     "@types/node": "20.x",
-    "@types/vscode": "^1.97.0",
+    "@types/vscode": "1.97.0",
     "@typescript-eslint/eslint-plugin": "^8.22.0",
     "@typescript-eslint/parser": "^8.22.0",
-    "@vscode/test-cli": "^0.0.12",
-    "@vscode/test-electron": "^2.4.1",
     "eslint": "^9.19.0",
     "typescript": "^5.7.3"
   },

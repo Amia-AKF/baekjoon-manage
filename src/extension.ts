@@ -3,110 +3,66 @@ import { Logger } from './logger/logger';
 import { Problem_manager } from './manager/problem_manager';
 import { Notion_manager } from './manager/notion_manger';
 import { File_service } from './services/file_service';
-import { Problem_service } from './services/get_problem_service';
+import { Problem_service, solved_ac_credentials_key } from './services/get_problem_service';
 
-
-export async function activate(context: vscode.ExtensionContext) {
-    
-    var config = vscode.workspace.getConfiguration('baekjoon-manage');
-    const is_notion_active = config.get<boolean>('enableNotionFeature');
-
-    
+export function activate(context: vscode.ExtensionContext): void {
     const logger = new Logger();
+    const file_service = new File_service();
+    const problem_manager = new Problem_manager(logger, file_service, new Problem_service(logger, context.secrets));
+    const notion_manager = new Notion_manager(logger, context, file_service);
 
-    const file_service = new File_service(logger);
-    const problem_service = new Problem_service(logger);
-
-
-    const problem_manager = new Problem_manager(logger, file_service, problem_service);
-    const notion_manager = new Notion_manager(logger, context, config, file_service, problem_service);
-
-
-    if(is_notion_active){
-        notion_manager.init();
+    context.subscriptions.push(logger);
+    for (const type of ['cpp', 'py', 'java', 'js']) {
+        context.subscriptions.push(vscode.commands.registerCommand(
+            `extension.createBaekjoonTemplate.${type}`,
+            () => problem_manager.create_vsfile(type),
+        ));
     }
 
-    
-    let create_baekjoon_cpp = vscode.commands.registerCommand('extension.createBaekjoonTemplate.cpp', async () =>{
-        await problem_manager.create_vsfile('cpp');
-    });
-
-    let create_baekjoon_py = vscode.commands.registerCommand('extension.createBaekjoonTemplate.py', async () =>{
-        await problem_manager.create_vsfile('py');
-    });
-
-    let create_baekjoon_java = vscode.commands.registerCommand('extension.createBaekjoonTemplate.java', async () =>{
-        await problem_manager.create_vsfile('java');
-    });
-
-    let create_baekjoon_js = vscode.commands.registerCommand('extension.createBaekjoonTemplate.js', async () =>{
-        await problem_manager.create_vsfile('js');
-    });
-
-
-    let create_notion_page_from_editor = vscode.commands.registerCommand('extension.createNotionFromEditor', async () =>{
-       await notion_manager.upload_problem_from_editor();
-    });
-
-    
-
-    let del_notion_token = vscode.commands.registerCommand('extension.delNotionToken', async () => {
-        try{
-            await context.secrets.delete('notion_token');
-            vscode.window.showInformationMessage(`토큰 삭제 완료`);
-        } catch (err){
-            logger.log(err, "토큰 삭제 실패");
-        }
-    });
-
-    let change_notion_token = vscode.commands.registerCommand('extension.changeNotionToken', async () => {
-        try{
-            await notion_manager.change_notion_token();
-        } catch (err){
-            vscode.window.showErrorMessage("토큰 변경 실패");
-            logger.log(err, "토큰 변경 실패");
-        }
-    });
-
-    let change_page_id = vscode.commands.registerCommand('extension.changeNotionDatabaseID', async () => {
-        try{
-            await notion_manager.change_database_id();
-        } catch (err){
-            vscode.window.showErrorMessage("id 변경 실패");
-            logger.log(err, "id 변경 실패");
-        }
-    });
-
-    vscode.workspace.onDidChangeConfiguration((event) => {
-
-        config = vscode.workspace.getConfiguration('baekjoon-manage');
-
-        if(event.affectsConfiguration('baekjoon-manage.enableNotionFeature')){
-            const is_notion_active = config.get<boolean>('enableNotionFeature');
-
-            if(is_notion_active){
-                notion_manager.init();
-            }
-        }
-
-        if(event.affectsConfiguration('baekjoon-manage.manageTags')){
-            notion_manager.update_config(config);
-        }
-
-        if(event.affectsConfiguration('baekjoon-manage.database_id')){
-            const id = config.get<string>('database_id');
-
-            if (id){
-                notion_manager.update_config(config);
-                notion_manager.update_id(id);
-            } else if (id === '') {
-                config.update("enableNotionFeature", false, vscode.ConfigurationTarget.Global);
-            }
-        }
-    });
-
-    context.subscriptions.push(create_baekjoon_cpp, create_baekjoon_py, create_baekjoon_java, create_baekjoon_js,  create_notion_page_from_editor, del_notion_token, change_notion_token, change_page_id);
+    context.subscriptions.push(
+        vscode.commands.registerCommand('extension.configureSolvedAc', () => configure_solved_ac(context.secrets, logger)),
+        vscode.commands.registerCommand('extension.createNotionFromEditor', () => notion_manager.upload_problem_from_editor()),
+        vscode.commands.registerCommand('extension.connectNotion', () => notion_manager.configure()),
+        vscode.commands.registerCommand('extension.delNotionToken', () => notion_manager.delete_token()),
+        vscode.commands.registerCommand('extension.changeNotionToken', () => notion_manager.configure('token')),
+        vscode.commands.registerCommand('extension.changeNotionDatabaseID', () => notion_manager.configure('database')),
+    );
 }
 
+async function configure_solved_ac(secrets: vscode.SecretStorage, logger: Logger): Promise<void> {
+    try {
+        if (await secrets.get(solved_ac_credentials_key)) {
+            const choice = await vscode.window.showQuickPick(['인증 정보 변경', '인증 정보 삭제']);
+            if (!choice) {
+                return;
+            }
+            if (choice === '인증 정보 삭제') {
+                await secrets.delete(solved_ac_credentials_key);
+                void vscode.window.showInformationMessage('저장된 solved.ac 인증 정보를 삭제했습니다.');
+                return;
+            }
+        }
 
-export function deactivate() {}
+        const client_id = (await vscode.window.showInputBox({
+            prompt: 'solved.ac 개발자 콘솔의 클라이언트 ID를 입력하세요.',
+            ignoreFocusOut: true,
+        }))?.trim();
+        if (!client_id) {
+            return;
+        }
+        const client_secret = (await vscode.window.showInputBox({
+            prompt: 'solved.ac 개발자 콘솔의 클라이언트 시크릿을 입력하세요.',
+            password: true,
+            ignoreFocusOut: true,
+        }))?.trim();
+        if (!client_secret) {
+            return;
+        }
+
+        await secrets.store(solved_ac_credentials_key, JSON.stringify({ client_id, client_secret }));
+        void vscode.window.showInformationMessage('solved.ac 인증 정보를 저장했습니다.');
+    } catch {
+        logger.log('VS Code 비밀 저장소에 접근하지 못했습니다.', 'solved.ac 인증 정보 설정 실패');
+        void vscode.window.showErrorMessage('solved.ac 인증 정보를 처리하지 못했습니다.');
+    }
+}

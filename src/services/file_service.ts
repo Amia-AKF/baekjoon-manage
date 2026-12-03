@@ -1,240 +1,184 @@
 import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
-import { Logger } from '../logger/logger';
-import { Problem_info } from '../types/problem';
+import { Local_problem_info, Problem_info } from '../types/problem';
 
+const tier_map: Record<string, number[]> = {
+    Bronze: [1, 2, 3, 4, 5],
+    Silver: [6, 7, 8, 9, 10],
+    Gold: [11, 12, 13, 14, 15],
+    Platinum: [16, 17, 18, 19, 20],
+    Diamond: [21, 22, 23, 24, 25],
+    Ruby: [26, 27, 28, 29, 30],
+};
+const solution_name = /^solution(\d+)\.[^.]+$/i;
+const legacy_solution_name = /^main(?:\d+)?\.[^.]+$/i;
+const unclassified_folder = 'Unclassified';
 
 export class File_service {
-
-    /**
-     * 생성자로 Logger 클래스를 받는다.
-     * @param logger 
-     */
-    constructor(private logger: Logger){}
-
-    // 폴더가 있는지 확인하고 없으면 생성
-    private create_folder_ifnot_exists(folder_path: string): void{
-        if(!fs.existsSync(folder_path)){
-            fs.mkdirSync(folder_path);
+    public get_tier(level: number): string {
+        for (const [name, range] of Object.entries(tier_map)) {
+            if (range.includes(level)) {
+                return name;
+            }
         }
+        return 'Unrated';
     }
 
-    /**
-     * 
-     * @param level 백준 api 레벨을 인자로 받음
-     * @returns Bronze | Silver | Gold | Platinum | Diamond | Ruby
-     */
-    public get_tier(level: number){
-        const tier_map: {[key: string]: number[]} ={
-            'Bronze': [1, 2, 3, 4, 5],
-            'Silver': [6, 7, 8, 9, 10],
-            'Gold': [11, 12, 13, 14, 15],
-            'Platinum': [16, 17, 18, 19, 20],
-            'Diamond': [21, 22, 23, 24, 25],
-            'Ruby': [26, 27, 28, 29, 30],
+    public get_tier_num(level: number): string {
+        const ranks = ['1', '5', '4', '3', '2'];
+        return ranks[level % 5];
+    }
+
+    public get_local_problem_info(file_path: string, content: string): Local_problem_info | undefined {
+        const problem_path = path.dirname(file_path);
+        const folder_name = path.basename(problem_path);
+        const number_match = folder_name.match(/^baekjoon_(\d+)$/);
+        const problem_number = Number(number_match?.[1]);
+        if (!Number.isSafeInteger(problem_number) || problem_number < 1000) {
+            return undefined;
+        }
+
+        const rank_path = path.dirname(problem_path);
+        const rank = path.basename(rank_path);
+        const tier = path.basename(path.dirname(rank_path));
+        let tier_label: string | null = null;
+        if (rank === 'Unrated') {
+            tier_label = 'Unrated';
+        } else if (Object.hasOwn(tier_map, tier) && /^[1-5]$/.test(rank)) {
+            tier_label = `${tier}${rank}`;
+        }
+
+        return {
+            problem_num: problem_number,
+            title_ko: this.get_solution_title(problem_number, content) ?? `백준 ${problem_number}번`,
+            tier_label,
         };
-        
-        // 레벨 범위에 따라 상위 폴더 결정
-        let tier = 'Unrated';
-        for (const [name, range] of Object.entries(tier_map)){
-            if (range.includes(level)){
-                tier = name;
-                break;
+    }
+
+    public async find_problem_folders(root_path: string, problem_number: string): Promise<string[]> {
+        const folder_name = `baekjoon_${problem_number}`;
+        const parent_paths = [root_path, path.join(root_path, unclassified_folder)];
+        for (const tier of [...Object.keys(tier_map), 'Unrated']) {
+            const tier_path = path.join(root_path, tier);
+            parent_paths.push(tier_path);
+            for (const rank of ['1', '2', '3', '4', '5']) {
+                parent_paths.push(path.join(tier_path, rank));
             }
         }
 
-        return tier;
+        const candidates = await Promise.all(parent_paths.map(async parent_path => {
+            const problem_path = path.join(parent_path, folder_name);
+            try {
+                const entry = await fs.promises.lstat(problem_path);
+                return entry.isDirectory() ? problem_path : undefined;
+            } catch (error) {
+                const code = (error as NodeJS.ErrnoException).code;
+                if (code === 'ENOENT' || code === 'ENOTDIR') {
+                    return undefined;
+                }
+                throw error;
+            }
+        }));
+        return candidates.filter((candidate): candidate is string => candidate !== undefined);
     }
 
-    public get_tier_num(level:number){
-        const elo = [
-            '1', // 가장 쉬움
-            '5', // 가장 어려움
-            '4', 
-            '3', 
-            '2'
-        ];
-
-        return elo[level % 5];
-    }
-
-
-    /**
-     * 레벨에 따라 폴더를생성, 그 경로를 반환 ex) Bronze\3
-     * @param root_path 폴더 주소
-     * @param level 백준 문제 레벨
-     * @returns 문제 레벨 폴더 주소
-     */
-    public create_level_folder(root_path: string , level: number){
-        
-        var tier = this.get_tier(level);
-
-        // 티어 폴더 없으면 생성
-        var elo_path = path.join(root_path, tier);
-        this.create_folder_ifnot_exists(elo_path);
-        
-        // Unrated는 하위 숫자 폴더 없음
-        if(!(level === 0)){
-            // 레벨 내부 숫자 (1~5 범위로 처리)
-            var elo_path = path.join(elo_path, this.get_tier_num(level));
-            if(!fs.existsSync(elo_path)){
-                fs.mkdirSync(elo_path);
-            } 
-        }
-    
-        return elo_path;
-    }
-
-    /**
-     * 문제 파일의 document(주소)를 얻는 함수
-     * @param root_path 문제 레벨 폴더 주소
-     * @param problem_info 문제 정보
-     * @returns document
-     */
-    public async get_problem_file(root_path:string, problem_info: Problem_info){
-        
-        const elo_path = this.create_level_folder(root_path, problem_info.level);
-        const problem_path =  path.join(elo_path, `baekjoon_${problem_info.problem_num}`);
-        
-        try {
-            var files = fs.readdirSync(problem_path);
-        } catch (err) {
-            this.logger.log(err, `can't find folder: baekjoon_${problem_info.problem_num}`);
+    public async show_problem_file(problem_path: string): Promise<void> {
+        const files = await this.list_solution_files(problem_path);
+        const first_solution = this.get_first_solution(files);
+        if (!first_solution) {
+            void vscode.window.showWarningMessage('이 폴더에 열 수 있는 풀이 파일이 없습니다.');
             return;
         }
-        
-        var file_path;
 
-        try{
-            for(const file of files){
-                if(file.startsWith("solution1.")){
-                    file_path = path.join(problem_path, file);
-                    break;
-                } else {
-                    this.logger.log(new Error("파일을 찾을 수 없음"), `can't find solution file in ${problem_path} `);
-                    return;
+        const document = await vscode.workspace.openTextDocument(path.join(problem_path, first_solution));
+        await vscode.window.showTextDocument(document);
+    }
+
+    public async create_problem_file(root_path: string, problem_info: Problem_info, extension: string): Promise<void> {
+        const { level, problem_num, title_ko } = problem_info;
+        let rank_path = path.join(root_path, unclassified_folder);
+        if (level !== null) {
+            const tier_path = path.join(root_path, this.get_tier(level));
+            rank_path = level === 0 ? tier_path : path.join(tier_path, this.get_tier_num(level));
+        }
+        const problem_path = path.join(rank_path, `baekjoon_${problem_num}`);
+
+        await fs.promises.mkdir(rank_path, { recursive: true });
+        await fs.promises.mkdir(problem_path);
+        await this.write_solution(problem_path, problem_num, title_ko ?? undefined, extension, 1);
+    }
+
+    public async create_retry_file(problem_path: string, problem_number: number, extension: string): Promise<void> {
+        const files = await this.list_solution_files(problem_path);
+        const first_solution = this.get_first_solution(files);
+        let title: string | undefined;
+        if (first_solution) {
+            const content = await fs.promises.readFile(path.join(problem_path, first_solution), 'utf8');
+            title = this.get_solution_title(problem_number, content);
+        }
+
+        let largest_index = 0;
+        for (const file of files) {
+            const match = file.match(solution_name);
+            if (match) {
+                const index = Number(match[1]);
+                if (Number.isSafeInteger(index)) {
+                    largest_index = Math.max(largest_index, index);
                 }
             }
-        }  catch (err) {
-            this.logger.log(err, `can't find solution file`);
-            return;
         }
 
-        if(!file_path){
-            return;
-        }
+        await this.write_solution(problem_path, problem_number, title, extension, largest_index + 1);
+    }
 
-        try{
+    private get_solution_title(problem_number: number, content: string): string | undefined {
+        const header = content.split(/\r?\n/, 6).join('\n');
+        const title_line = new RegExp(`^[ \t]*[#*][ \t]*백준 ${problem_number}번[ \t]*:[ \t]*([^\n]+)`, 'm');
+        const title = header.match(title_line)?.[1].trim();
+        return title || undefined;
+    }
+
+    private async list_solution_files(problem_path: string): Promise<string[]> {
+        const entries = await fs.promises.readdir(problem_path, { withFileTypes: true });
+        return entries
+            .filter(entry => entry.isFile() && (solution_name.test(entry.name) || legacy_solution_name.test(entry.name)))
+            .map(entry => entry.name)
+            .sort((left, right) => left.localeCompare(right, undefined, { numeric: true }));
+    }
+
+    private get_first_solution(files: string[]): string | undefined {
+        return files.find(file => /^solution1\./i.test(file)) ?? files[0];
+    }
+
+    private async write_solution(problem_path: string, problem_number: number, title: string | undefined, extension: string, first_index: number): Promise<void> {
+        let clean_title = title?.replace(/[\r\n]+/g, ' ').replace(/\*\//g, '* /');
+        if (extension === 'java') {
+            // Java interprets Unicode escapes before processing comments.
+            clean_title = clean_title?.replace(/\\(?=u)/g, '＼');
+        }
+        const heading = clean_title ? `백준 ${problem_number}번 : ${clean_title}` : `백준 ${problem_number}번`;
+        const link = `문제 주소 : https://www.acmicpc.net/problem/${problem_number}`;
+        const content = extension === 'py'
+            ? `#\n# ${heading}\n#\n# ${link}\n#\n\n`
+            : `/*\n * ${heading}\n *\n * ${link}\n */\n\n`;
+
+        for (let index = first_index; Number.isSafeInteger(index); index++) {
+            const file_path = path.join(problem_path, `solution${index}.${extension}`);
+            try {
+                await fs.promises.writeFile(file_path, content, { encoding: 'utf8', flag: 'wx' });
+            } catch (error) {
+                if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+                    continue;
+                }
+                throw error;
+            }
+
             const document = await vscode.workspace.openTextDocument(file_path);
-            return document;
-        }catch(err){
-            vscode.window.showErrorMessage(`파일을 여는 데 실패했습니다: ${err}`);
-            this.logger.log(err, `cant read file : ${problem_path}`);
-        }
-    }
-
-
-
-    /**
-     * 문제 파일을 보여주는 함수
-     * @param root_path 문제 레벨 폴더 주소
-     * @param problem_info 문제 정보
-     * @returns 
-     */
-    public async show_problem_file(root_path:string, problem_info: Problem_info){
-        
-        const document = await this.get_problem_file(root_path, problem_info);
-
-        if(!document){
+            await vscode.window.showTextDocument(document);
+            void vscode.window.showInformationMessage(`백준 ${problem_number}번 풀이 파일을 만들었습니다.`);
             return;
         }
-
-        await vscode.window.showTextDocument(document);
+        throw new Error('새 풀이 파일의 번호를 정할 수 없습니다.');
     }
-   
-
-    /**
-     * 문제 파일을 만듬
-     * @param rootPath 현재 워크 스페이스 주소
-     * @param problem_info 문제 정보
-     * @param arg 문제 확장자
-     * @returns 
-     */
-    public async create_problem_file(rootPath: string, problem_info: Problem_info, arg: string){
-
-        const elo_path = this.create_level_folder(rootPath, problem_info.level);
-        const problem_path =  path.join(elo_path, `baekjoon_${problem_info.problem_num}`);
-        let isResolve = false;
-
-        // 파일이 이미 있으면 
-        if(fs.existsSync(problem_path)){
-            const selection = await vscode.window.showWarningMessage(`${problem_info.problem_num}번 문제파일이 이미 존재 하고 있습니다.`,
-                        {title: "열기", isCloseAffordance: false,},
-                        {title: "한번 더 풀기", isCloseAffordance: false,},
-                        {title: "취소", isCloseAffordance: true, }
-                    );
-                        
-            if(selection?.title === "열기"){
-                this.show_problem_file(rootPath,  problem_info);
-                return;
-            } else if (selection?.title === "한번 더 풀기") {
-                isResolve = true;
-            } else {
-                return;
-            }
-
-            }
-        
-        if (!fs.existsSync(problem_path)){
-            fs.mkdirSync(problem_path);
-        }
-        
-        var main_content;
-        if(arg === `py`){
-            main_content = `#
-# 백준 ${problem_info.problem_num}번 : ${problem_info.title_ko}
-#
-# 문제 주소 : https://www.acmicpc.net/problem/${problem_info.problem_num}
-#
-
-`;     
-        } else {
-            main_content = `/* 
-* 백준 ${problem_info.problem_num}번 : ${problem_info.title_ko}
-*
-* 문제 주소 : https://www.acmicpc.net/problem/${problem_info.problem_num}
-*/
-        
-`;
-        } 
-
-        let main_file = "";
-
-        if (isResolve){
-
-            let files = fs.readdirSync(problem_path);
-            let idx = 0;
-
-            for (const file of files){
-                const match = file.match(/^solution(\d+)\./);
-                if (match){
-                    idx = Math.max(idx, Number(match[1]));
-                }
-            }
-
-            main_file = `solution${idx + 1}.${arg}`;
-
-        } else {
-            main_file = `solution1.${arg}`;
-        }
-
-
-        fs.writeFileSync(path.join(problem_path, `${main_file}`), main_content);
-        vscode.window.showInformationMessage(`백준 ${problem_info.problem_num}번 폴더 및 파일 생성 완료!`);
-        const problem = path.join(problem_path, `${main_file}`);
-            
-        const document = await vscode.workspace.openTextDocument(problem);
-        await vscode.window.showTextDocument(document);
-    };
 }
